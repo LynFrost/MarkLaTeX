@@ -1,0 +1,383 @@
+# MarkLaTeX v0.02 新增表格单元格转换模式需求与设计
+
+## 1. 基本信息
+
+| 项目 | 内容 |
+| --- | --- |
+| 文档目录 | docs/ |
+| 日期 | 20261208 |
+| 序号 | 1 |
+| 开发仓库 | LynFrost/MarkLaTeX |
+| 开发分支 | feature/table-cell-mode-v0.02 |
+| 基线提交号（短） | c7e4b3b |
+| 基线提交号（完整） | c7e4b3b161f8f4ca0c210617fa5653ea2edac659 |
+| 基线版本标识 | VERSION_v0.01.txt |
+| 目标版本 | v0.02 |
+| 当前阶段 | 需求与方案讨论；仅提交本文档，不实施代码修改 |
+
+基线已核查：开发分支与 main 在同一提交；index.html 的 Blob SHA 为 543c728490e1412c7f3b936a262be389e5ef4138。docs 下原有一个空白占位文件“新建文本文档.txt”。
+
+## 2. 待修复问题
+
+| 编号 | 问题 | 现象及原因 |
+| --- | --- | --- |
+| P01 | 缺少表格单元格输出模式 | 现有 repairMath() 仅修复双反斜杠包围的公式转义，保留原有 Markdown 段落结构。 |
+| P02 | 多行内容粘贴后跨行、跨单元格 | Markdown 表格以物理换行划分行，以竖线划分列；普通文档输出不保证仅占一个单元格。用户希望整个回答留在当前单元格内，可正常视觉换行。 |
+| P03 | 公式内部换行被当成普通文本换行 | 若将所有换行直接替换为 HTML br 标签，可能把标签插入 LaTeX 公式内部。用户截图中已出现 br 标签参与公式渲染的异常。 |
+| P04 | 块级元素不能直接嵌套到表格单元格 | 原文标题、列表、独立公式、嵌套 Markdown 表格、代码块等需要有针对性的降级处理。 |
+
+补充说明：用户记得 Typora 以前可能会自动处理多行粘贴，但尚未确认对应版本、插件或剪贴板机制。该问题暂不调查，也不作为本项目修改 Typora 的依据。本次仅解决 MarkLaTeX 输出格式问题。现有公式转义修复功能继续保留。
+
+## 3. 待修复方案
+
+### 3.1 两种转换模式
+
+| 项目 | 普通文档模式（默认） | 表格单元格模式 |
+| --- | --- | --- |
+| 公式转义修复 | 沿用现有 repairMath() | 先沿用 repairMath() |
+| 普通段落换行 | 原样保留 | 换成 HTML br 标签 |
+| 空行/段落间距 | 原样保留 | 连续 br 标签 |
+| 独立公式 | 原样保留修复后的分隔符 | 转成单个 $...$ 行内公式 |
+| 行内公式 | 保留原格式 | 统一为 $...$ |
+| 公式内部物理换行 | 保留 | 转为空格，保留 LaTeX 的真正换行命令 |
+| boxed、aligned、矩阵等 | 保留 | 保留公式内部结构，不拆分数学表达式 |
+| Markdown 标题 | 保留 | 转为加粗文本 |
+| 列表 | 保留 | 保留项目标记与文本，使用 br 分隔 |
+| 原文 Markdown 表格 | 保留 | 表头与各行转换为分行文本，列之间使用中文分号 |
+| 行内代码及代码块 | 保留 | 转为安全的 HTML code 文本，代码块按行展示；不承诺保留完整块级代码样式 |
+| 输出物理行数 | 不限制 | 非空输出严格为一行 |
+
+说明：
+- 表格单元格模式不是让渲染结果只有一行，而是让 Markdown 源码只有一行。
+- 不在公式内部插入 br 标签，不删除 boxed、aligned，不将公式的多行排版强行改写成数学意义上的单行表达式。
+- 正常公式（单反斜杠分隔符）也必须处理；不能只处理旧版函数识别到的双反斜杠公式。
+- 原文嵌套表格不生成新的 Markdown 表格。表头、数据和行序保留，表格对齐标记省略。
+- 普通文本中的竖线使用 HTML 实体 &#124;，避免被当作外层表格分隔符。
+- 对不能安全单行化的公式（例如含竖线的特殊公式、含跨行 LaTeX 注释或未闭合的块公式），初版采用明确提示并阻止复制，而不是擅自改变数学意义。特殊公式兼容可在实际 Typora 验证后继续扩展。
+- 本次不解析所有 Markdown 扩展语法；复杂嵌套表格、复杂链接、HTML 块、列表内嵌代码等属于边界验证项，不保证与普通文档的块级渲染完全一致。
+- 保持单 HTML 文件、纯前端、无外部依赖、可离线运行的原设计。
+
+### 3.2 操作流程
+
+1. 用户粘贴整段 GPT Markdown 到左侧。
+2. repairMath() 先修复旧版转义错误。
+3. 根据当前模式选择直接输出修复结果，或调用 convertToTableCell()。
+4. 表格单元格转换时，先保护完整的公式、行内代码和围栏代码块。
+5. 将公式的分隔符及物理换行规范化；处理标题、嵌套表格、列表和普通文本中的竖线。
+6. 仅将普通文本的物理换行替换为 br 标签，再恢复已转换的公式及代码。
+7. 校验结果没有真实 CR/LF 或会造成列拆分的裸竖线。
+8. 用户点击复制按钮，在 Typora 当前表格单元格中粘贴。
+9. 如果转换失败，清空旧输出、禁用复制并给出原因；可切回普通文档模式查看原结果。
+
+~~~mermaid
+flowchart TD
+    A[输入 GPT Markdown] --> B[repairMath 公式转义修复]
+    B --> C{转换模式}
+    C -->|普通文档| D[保留原有 Markdown]
+    C -->|表格单元格| E[识别并保护完整公式及代码]
+    E --> F[处理标题 列表 表格 竖线]
+    F --> G[普通换行转 br 并恢复公式]
+    G --> H{单行及安全校验}
+    H -->|通过| J[输出并复制]
+    H -->|失败| I[显示原因 禁用复制]
+    D --> J
+~~~
+
+## 4. 待修改文件
+
+| 路径 | 操作 | 范围 |
+| --- | --- | --- |
+| index.html | 修改 | 新增模式控件、单元格转换函数及界面事件；保留原公式修复函数 |
+| VERSION_v0.01.txt | 正式发布 v0.02 时重命名为 VERSION_v0.02.txt | 沿用空文件版本标识机制；本次文档提交不改 |
+| docs/20261208_1_MarkLaTeX_c7e4b3b_新增表格单元格转换模式.txt | 新建 | 本文档 |
+
+除上述范围外不修改任何文件。不删除 docs 内原有占位文件，不修改 main，不更改 GitHub Pages 配置，不新增第三方依赖或其他代码仓库。
+
+## 5. 具体待修改代码内容
+
+以下以基线 index.html 的行号定位。此处为候选实现及开发要求，不是已写入程序的代码；正式开发时须先测试，再根据验收结果调整。
+
+### 5.1 CSS（基线第 7–9 行）
+
+在现有 style 中补充模式选择栏样式，保留原有样式：
+
+~~~css
+.mode-bar { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; margin: 0 0 16px; }
+.mode-bar label { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-weight: normal; }
+button:disabled { opacity: .5; cursor: not-allowed; }
+~~~
+
+### 5.2 HTML（基线第 12–14 行）
+
+保留原标题、输入区、输出区和按钮 ID；在标题说明后、grid 容器前插入：
+
+~~~html
+<fieldset class="mode-bar">
+  <legend>转换模式</legend>
+  <label><input type="radio" name="mode" value="document" checked> 普通文档模式</label>
+  <label><input type="radio" name="mode" value="cell"> 表格单元格模式</label>
+</fieldset>
+~~~
+
+补充使用说明：表格单元格模式输出单行 Markdown，独立公式转行内公式，原文表格转换为分行文本；特殊语法不支持时会提示。保留原有关于公式转义的提示。
+
+### 5.3 JavaScript：现有 repairMath()（基线第 16–61 行）
+
+原则上保持原函数不变，包括：
+- repairBody() 对多余反斜杠及下标转义的修复；
+- repairSegment() 对双反斜杠包围的公式的识别；
+- 已有围栏代码块及行内代码保护；
+- 原有返回值 {output, count}。
+
+本次通过独立函数新增转换能力，不在普通文档模式中引入新的格式改写。
+
+### 5.4 JavaScript：新增 convertToTableCell()（基线第 61 行之后）
+
+建议采用先保护、再转换、最后还原的结构。以下候选代码覆盖已提供的 GPT 示例及常见表格文本；特殊语法采用失败提示，不静默破坏。
+
+~~~javascript
+function convertToTableCell(markdown) {
+  const tokens = [];
+  const START = '\uE000', END = '\uE001';
+  const text = markdown.replace(/\r\n?/g, '\n');
+
+  if (text.includes(START) || text.includes(END)) {
+    throw new Error('输入含保留字符，无法安全转换');
+  }
+
+  function hold(value) {
+    return START + (tokens.push(value) - 1) + END;
+  }
+
+  function escapeHtml(s) {
+    return s.replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/\|/g, '&#124;');
+  }
+
+  function math(body) {
+    if (body.includes('|')) {
+      throw new Error('公式含竖线，暂不支持安全单元格转换');
+    }
+    if (/<br\s*\/?>/i.test(body)) {
+      throw new Error('公式内部已有 HTML 换行标签，请使用 GPT 原始内容');
+    }
+    if (body.includes('\n') && /(^|[^\\])(?:\\\\)*%/.test(body)) {
+      throw new Error('公式含跨行注释，暂不支持安全单行化');
+    }
+    const oneLine = body.trim().replace(/\n[ \t]*/g, ' ');
+    return hold('$' + oneLine + '$');
+  }
+
+  function protectInline(s) {
+    // 先匹配代码，再匹配已修复的 LaTeX 分隔符和美元分隔符。
+    // 普通美元金额与复杂嵌套语法须列入边界测试。
+    const re = /(\x60+)([\s\S]*?)\1(?!\x60)|(?<!\\)\\\[([\s\S]*?)(?<!\\)\\\]|(?<!\\)\\\(([\s\S]*?)(?<!\\)\\\)|(?<![\\$])\$\$([\s\S]*?)(?<!\\)\$\$(?!\$)|(?<![\\$])\$(?!\$)([^$\n]+?)(?<!\\)\$(?!\$)/g;
+    return s.replace(re, (all, ticks, code, display, inline, dollarBlock, dollarInline) => {
+      if (ticks) {
+        return hold('<code>' + escapeHtml(code.replace(/\n/g, ' ')) + '</code>');
+      }
+      return math(display ?? inline ?? dollarBlock ?? dollarInline);
+    });
+  }
+
+  // 先处理围栏代码块，防止代码内的公式样式被识别为真实公式。
+  let fence = null;
+  let chunk = [];
+  const parts = [];
+  function flush() {
+    if (chunk.length) {
+      parts.push(protectInline(chunk.join('\n')));
+      chunk = [];
+    }
+  }
+  for (const line of text.split('\n')) {
+    const marker = line.match(/^ {0,3}(\x60{3,}|~{3,})(.*)$/);
+    if (fence) {
+      if (marker && marker[1][0] === fence.marker[0] &&
+          marker[1].length >= fence.marker.length && !marker[2].trim()) {
+        parts.push(hold('<code>' +
+          fence.lines.map(escapeHtml).join('</code><br /><code>') +
+          '</code>'));
+        fence = null;
+      } else {
+        fence.lines.push(line);
+      }
+    } else if (marker) {
+      flush();
+      fence = {marker: marker[1], lines: []};
+    } else {
+      chunk.push(line);
+    }
+  }
+  if (fence) throw new Error('代码块未闭合，无法安全转换');
+  flush();
+
+  const protectedText = parts.join('\n');
+  if (/\\(?:\[|\]|\(|\))|\$\$/.test(protectedText)) {
+    throw new Error('存在未识别或未闭合的公式分隔符');
+  }
+
+  // 此时公式/代码均已被占位符替换，只处理普通 Markdown。
+  function splitRow(line) {
+    let s = line.trim();
+    if (s.startsWith('|')) s = s.slice(1);
+    if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
+    return s.split(/(?<!\\)\|/).map(c => c.trim());
+  }
+  function isDivider(line) {
+    const cells = splitRow(line);
+    return line.includes('|') && cells.length > 1 &&
+      cells.every(c => /^:?-{3,}:?$/.test(c));
+  }
+  function rowToText(line) {
+    return splitRow(line).join('；');
+  }
+  function formatText(line) {
+    const heading = line.match(/^ {0,3}#{1,6}[ \t]+(.+?)\s*$/);
+    if (heading) {
+      let title = heading[1];
+      if (/^\*\*[\s\S]+\*\*$/.test(title)) return title;
+      return '**' + title + '**';
+    }
+    return line;
+  }
+
+  const lines = protectedText.split('\n');
+  const flattened = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (i + 1 < lines.length && lines[i].includes('|') &&
+        isDivider(lines[i + 1]) &&
+        splitRow(lines[i]).length === splitRow(lines[i + 1]).length) {
+      const columns = splitRow(lines[i]).length;
+      flattened.push(rowToText(lines[i]));
+      i++; // 仅跳过表格对齐标记
+      while (i + 1 < lines.length &&
+             lines[i + 1].includes('|') &&
+             splitRow(lines[i + 1]).length === columns &&
+             lines[i + 1].trim()) {
+        flattened.push(rowToText(lines[++i]));
+      }
+    } else {
+      flattened.push(formatText(lines[i]));
+    }
+  }
+
+  // 单元格的真实换行只允许由 HTML br 表达。
+  // 先替换文本竖线，再还原公式和代码，避免修改数学命令。
+  const output = flattened.join('\n').trim()
+    .replace(/\\\|/g, '&#124;')
+    .replace(/\|/g, '&#124;')
+    .replace(/\n/g, '<br />')
+    .replace(/\uE000(\d+)\uE001/g, (_, id) => tokens[Number(id)]);
+
+  if (/[\r\n|]/.test(output)) {
+    throw new Error('转换结果仍有真实换行或竖线，无法安全复制');
+  }
+  return output;
+}
+~~~
+
+候选代码注意事项：
+- 该实现针对用户本次普通 GPT Markdown、aligned/boxed 公式及常见表格进行设计，尚未执行自动化测试。
+- 物理换行与 LaTeX 的双反斜杠换行命令不同，后者保持原样。
+- 公式中原有竖线（绝对值、范数、数组列定义等）不应一律转为 HTML 实体或机械加反斜杠，因为可能改变数学含义。当前保守拒绝，后续如要支持须增加专门用例。
+- 标准表格之外的复杂语法（如代码块嵌套于列表、引用内表格、多重转义竖线、紧邻货币符号的美元分隔符）需要补充测试；不将候选正则视为完整 Markdown 解析器。
+- 若 Typora 对多行环境作为行内公式的渲染有限制，应保持原公式并给出明确提示，不能通过删除 aligned 或矩阵行来规避。
+- 此段代码尚未在目标 Typora 环境实际测试。
+
+### 5.5 JavaScript：转换模式与事件（基线第 62–66 行）
+
+保留原 source、result、status 以及清空和复制逻辑；修改 update()，新增模式 change 监听。候选代码：
+
+~~~javascript
+const source = document.getElementById('source');
+const result = document.getElementById('result');
+const status = document.getElementById('status');
+const copyButton = document.getElementById('copy');
+
+function update() {
+  const mode = document.querySelector('input[name="mode"]:checked').value;
+  try {
+    const r = repairMath(source.value);
+    result.value = mode === 'cell' ? convertToTableCell(r.output) : r.output;
+    copyButton.disabled = !result.value;
+    status.textContent = source.value
+      ? '已修复 ' + r.count + ' 个公式' +
+        (mode === 'cell' ? '；已转换为单元格格式' : '')
+      : '';
+  } catch (e) {
+    result.value = '';
+    copyButton.disabled = true;
+    status.textContent = '转换失败：' + e.message;
+  }
+}
+
+source.addEventListener('input', update);
+document.querySelectorAll('input[name="mode"]').forEach(input => {
+  input.addEventListener('change', update);
+});
+~~~
+
+第 65 行清空事件继续使用原逻辑，第 66 行复制事件继续使用原 Clipboard API 及 fallback。页面初始化完成后调用 update() 一次，使初始复制按钮状态正确。
+
+注意：旧的 source/result/status 声明、update() 及 input 事件绑定需要替换而非重复添加。
+
+## 6. 验收标准
+
+| 编号 | 测试内容 | 预期结果 |
+| --- | --- | --- |
+| T01 | 普通文档模式输入旧版双反斜杠公式 | 输出与 v0.01 一致 |
+| T02 | 普通文档模式输入正确的单反斜杠公式、标题、列表、代码及表格 | 原内容保持不变 |
+| T03 | 表格单元格模式输入多段普通文字及单行独立公式 | 普通段落转 br，公式转 $...$ |
+| T04 | 输入多行 boxed、aligned 公式以及不含竖线的矩阵 | 物理换行消除，公式内部结构及 LaTeX 换行命令保留，公式内部不含 br |
+| T05 | 同时输入正确公式与转义错误公式 | 先修复，后统一为行内公式 |
+| T06 | 输入标题、有序/无序列表及空行 | 转为可阅读的单元格内容，标题加粗，段落间隔保留 |
+| T07 | 输入用户截图中的五列表格 | 表头、各行及列内容保留，列之间用中文分号，无新的嵌套 Markdown 表格 |
+| T08 | 输入普通文本竖线、转义竖线、代码中的竖线 | 不产生外层表格列分隔符 |
+| T09 | 输入行内代码及围栏代码块 | 不将代码中的公式标记当作真实公式；安全降级展示 |
+| T10 | 输入不闭合的块公式、含 br 的公式、带竖线的特殊公式 | 明确提示，阻止复制，不输出错误公式 |
+| T11 | 模式切换、清空、复制和空输入 | 立即刷新，复制内容与当前模式一致；失败时不会复制上次成功结果 |
+| T12 | 使用用户完整的“原始参考点、参考点、振镜刀尖点到零位”GPT 回答 | 全部文字、公式与表格数据仍可阅读，源码无 CR/LF，粘贴后仅占原目标单元格 |
+| T13 | Typora 实际验证 | 开启行内公式功能，粘贴到两列表格右侧单元格，确认不新增行或列，公式正常渲染，无可见 br 标签；左侧及相邻单元格不受影响 |
+| T14 | 边界输入 | 美元金额、Markdown 链接、转义字符、复杂公式等不得静默改变数学含义；发现误识别则修正或提示不支持 |
+
+核心示例：
+
+~~~markdown
+由当前偏置下的 UI 轴坐标公式：
+
+\[ X_U=X_P-base.X-G5x.X \]
+
+移项可得：
+
+\[
+\boxed{
+X_P=X_U+base.X+G5x.X
+}
+\]
+~~~
+
+期望表格单元格模式输出（仅一行）：
+
+~~~markdown
+由当前偏置下的 UI 轴坐标公式：<br /><br />$X_U=X_P-base.X-G5x.X$<br /><br />移项可得：<br /><br />$\boxed{ X_P=X_U+base.X+G5x.X }$
+~~~
+
+程序自动化测试可验证单行、内容、公式边界和回归结果；Typora 实际粘贴测试作为最终验收，不能由字符串测试替代。
+
+## 7. 修改边界与开发顺序
+
+1. 当前仅将本需求文档提交到 feature/table-cell-mode-v0.02。
+2. 待用户确认方案后，再修改 index.html，执行上述测试。
+3. 验收通过后，将版本标识更新至 VERSION_v0.02.txt。
+4. 是否合并至 main 及发布 GitHub Pages，由用户另行决定。
+5. 除明确列出的文件外，禁止修改、删除或重命名任何文件；禁止修改其他仓库、main 分支、GitHub Pages 配置以及 Typora 安装或配置。
+6. 本次不重构现有代码，不新增浏览器插件、后端、网络接口、构建系统或第三方依赖。
+
+## 8. 方案中尚需验证的事项
+
+- 表格单元格内的 aligned、boxed、矩阵渲染效果，以用户当前 Typora 版本实际结果为准。
+- 复杂 Markdown 和特殊 LaTeX 的处理能力是候选方案的边界，未验证的情况不得宣称已兼容。
+- 默认普通文档模式、保留公式排版、嵌套表格转分行文本，以及复杂公式保守拒绝策略为本次讨论中的建议，待用户确认或试验后调整。
